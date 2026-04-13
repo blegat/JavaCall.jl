@@ -32,17 +32,32 @@ function convert(::Type{JavaObject{T}}, obj::JavaObject{S}) where {T,S}
     end
     isnull(obj) && throw(ArgumentError("Cannot convert NULL"))
     realClass = JNI.GetObjectClass(Ptr(obj))
-    if isConvertible(T, realClass)  #dynamic cast
-        ptr = JNI.NewLocalRef(Ptr(obj))
-        ptr === C_NULL && geterror()
-        return JavaObject{T}(ptr)
+    try
+        if isConvertible(T, realClass)  #dynamic cast
+            ptr = JNI.NewLocalRef(Ptr(obj))
+            ptr === C_NULL && geterror()
+            return JavaObject{T}(ptr)
+        end
+    finally
+        JNI.DeleteLocalRef(realClass)
     end
     throw(JavaCallError("Cannot cast java object from $S to $T"))
 end
 
 #Is java type convertible from S to T.
-isConvertible(T, S) = JNI.IsAssignableFrom(Ptr(metaclass(S)), Ptr(metaclass(T))) == JNI_TRUE
-isConvertible(T, S::Ptr{Nothing} ) = JNI.IsAssignableFrom(S, Ptr(metaclass(T))) == JNI_TRUE
+function isConvertible(T, S)
+    mcS = metaclass(S)
+    mcT = metaclass(T)
+    GC.@preserve mcS mcT begin
+        return JNI.IsAssignableFrom(Ptr(mcS), Ptr(mcT)) == JNI_TRUE
+    end
+end
+function isConvertible(T, S::Ptr{Nothing})
+    mcT = metaclass(T)
+    GC.@preserve mcT begin
+        return JNI.IsAssignableFrom(S, Ptr(mcT)) == JNI_TRUE
+    end
+end
 
 unsafe_convert(::Type{Ptr{Nothing}}, cls::JavaMetaClass) = Ptr(cls)
 unsafe_convert(::Type{Ptr{Nothing}}, obj::JavaObject) = Ptr(obj)
@@ -184,6 +199,7 @@ function convert_result(rettype::Type{Array{JavaObject{T},2}}, result) where T
     end
     a_1 = JNI.GetObjectArrayElement(result, 0)
     sz_1 = JNI.GetArrayLength(a_1)
+    JNI.DeleteLocalRef(a_1)
     ret = Array{JavaObject{T}}(undef, sz, sz_1)
     for i=1:sz
         a = JNI.GetObjectArrayElement(result, i-1)
@@ -194,6 +210,7 @@ function convert_result(rettype::Type{Array{JavaObject{T},2}}, result) where T
             x = JNI.GetObjectArrayElement(a, j-1)
             ret[i, j] = JavaObject{T}(x)
         end
+        JNI.DeleteLocalRef(a)
     end
 
     JNI.DeleteLocalRef(result)
@@ -209,6 +226,7 @@ function convert_result(rettype::Type{Array{T,2}}, result) where T
     end
     a_1 = JNI.GetObjectArrayElement(result, 0)
     sz_1 = JNI.GetArrayLength(a_1)
+    JNI.DeleteLocalRef(a_1)
     ret = Array{T}(undef, sz, sz_1)
     for i=1:sz
         a = JNI.GetObjectArrayElement(result, i-1)

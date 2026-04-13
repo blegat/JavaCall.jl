@@ -381,8 +381,10 @@ end
 
 function get_method_id(jnifun::Function, obj, method::AbstractString, rettype::Type, argtypes::Tuple)
     sig = method_signature(rettype, argtypes...)
-    ptr = Ptr(metaclass(obj))
-    @checknull jnifun(ptr, String(method), sig) "Problem getting method id for $obj.$method with signature $sig"
+    mc = metaclass(obj)
+    GC.@preserve mc begin
+        @checknull jnifun(Ptr(mc), String(method), sig) "Problem getting method id for $obj.$method with signature $sig"
+    end
 end
 
 function get_method_id(typ::Type{JavaObject{T}}, method::AbstractString, rettype::Type, argtypes::Tuple) where T
@@ -431,7 +433,10 @@ end
 jfield(ref, field::Symbol) = jfield(ref, String(field))
 
 function get_field_id(typ::Type{JavaObject{T}}, field::AbstractString, fieldType::Type) where T
-    @checknull JNI.GetStaticFieldID(Ptr(metaclass(T)), String(field), signature(fieldType))
+    mc = metaclass(T)
+    GC.@preserve mc begin
+        @checknull JNI.GetStaticFieldID(Ptr(mc), String(field), signature(fieldType))
+    end
 end
 
 function get_field_id(obj::Type{JavaObject{T}}, field::JField) where T
@@ -440,7 +445,10 @@ function get_field_id(obj::Type{JavaObject{T}}, field::JField) where T
 end
 
 function get_field_id(obj::JavaObject, field::AbstractString, fieldType::Type)
-    @checknull JNI.GetFieldID(Ptr(metaclass(obj)), String(field), signature(fieldType))
+    mc = metaclass(obj)
+    GC.@preserve mc begin
+        @checknull JNI.GetFieldID(Ptr(mc), String(field), signature(fieldType))
+    end
 end
 
 function get_field_id(obj::JavaObject, field::JField, fieldType::Type)
@@ -495,11 +503,13 @@ global const _jmc_cache = [ Dict{Symbol, JavaMetaClass}() ]
 function _metaclass(class::Symbol)
     jclass=javaclassname(class)
     jclassptr = @checknull JNI.FindClass(jclass)
-    return JavaMetaClass(class, jclassptr)
+    # Promote to global ref and delete the local ref to avoid leaking local references.
+    globalptr = JNI.NewGlobalRef(jclassptr)
+    JNI.DeleteLocalRef(jclassptr)
+    return JavaMetaClass(class, JavaGlobalRef(globalptr))
 end
 
 function metaclass(class::Symbol)
-    return _metaclass(class)
     if !haskey(_jmc_cache[ Threads.threadid() ], class)
         _jmc_cache[ Threads.threadid() ][class] = _metaclass(class)
     end
@@ -522,13 +532,17 @@ function get_exception_string(jthrow)
     jthrowable = JNI.FindClass("java/lang/Throwable")
     _notnull_assert(jthrowable)
 
-    tostring_method = JNI.GetMethodID(jthrowable, "toString", "()Ljava/lang/String;")
-    _notnull_assert(tostring_method)
+    try
+        tostring_method = JNI.GetMethodID(jthrowable, "toString", "()Ljava/lang/String;")
+        _notnull_assert(tostring_method)
 
-    res = JNI.CallObjectMethodA(jthrow, tostring_method, Int[])
-    _notnull_assert(res)
+        res = JNI.CallObjectMethodA(jthrow, tostring_method, Int[])
+        _notnull_assert(res)
 
-    return unsafe_string(JString(res))
+        return unsafe_string(JString(res))
+    finally
+        JNI.DeleteLocalRef(jthrowable)
+    end
 end
 
 function geterror()
