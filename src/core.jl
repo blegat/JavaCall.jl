@@ -198,7 +198,14 @@ end
 JavaObject(ptr) = JObject(ptr)
 JavaObject(T, ptr) = JavaObject{T}(ptr)
 JavaObject{T}() where {T} = JavaObject{T}((),)
-JavaObject{T}(ptr::Ptr{Nothing}) where {T} = JavaObject{T}(JavaLocalRef(ptr))
+function JavaObject{T}(ptr::Ptr{Nothing}) where {T}
+    if ptr == C_NULL
+        return JavaObject{T}(JavaNullRef())
+    end
+    gref = JavaGlobalRef(JNI.NewGlobalRef(ptr))
+    JNI.DeleteLocalRef(ptr)
+    return JavaObject{T}(gref)
+end
 
 # JavaObject Reference Management
 ref(x::JavaObject{T}) where T = x.ref
